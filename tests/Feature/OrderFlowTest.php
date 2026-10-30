@@ -430,6 +430,38 @@ class OrderFlowTest extends TestCase
         Livewire::test('pages::cocina')->assertSee('Carro azul');
     }
 
+    public function test_changing_an_order_from_eating_here_to_take_away_charges_the_packaging_and_flags_it_for_the_kitchen(): void
+    {
+        Setting::put('packaging_fee', '3');
+        $order = $this->openOrder(['service' => 'here', 'ready_at' => now()]);
+
+        Livewire::withQueryParams(['orden' => $order->id])->test('pages::vender')->set('service', 'togo')->call('saveOpen');
+
+        $order = $order->fresh();
+        $this->assertSame('togo', $order->service);
+        $this->assertSame('42.00', $order->total);
+        $this->assertNotNull($order->changed_at);
+        $this->assertNotNull($order->ready_at, 'ya estaba listo: solo hay que empacarlo');
+    }
+
+    public function test_the_kitchen_sees_when_the_service_of_an_order_it_is_preparing_changes(): void
+    {
+        $order = $this->openOrder(['service' => 'here']);
+
+        Livewire::withQueryParams(['orden' => $order->id])->test('pages::vender')->set('service', 'togo')->call('saveOpen');
+
+        Livewire::test('pages::cocina')->assertSee('CAMBIÓ');
+    }
+
+    public function test_saving_an_order_without_touching_its_service_or_hour_does_not_flag_it(): void
+    {
+        $order = $this->openOrder(['service' => 'here', 'pickup_at' => now()->addHour()]);
+
+        Livewire::withQueryParams(['orden' => $order->id])->test('pages::vender')->call('saveOpen');
+
+        $this->assertNull($order->fresh()->changed_at);
+    }
+
     public function test_charging_a_ready_order_without_changes_keeps_it_ready(): void
     {
         $order = $this->openOrder(['ready_at' => now()]);

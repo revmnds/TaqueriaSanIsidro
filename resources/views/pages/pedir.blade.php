@@ -54,7 +54,18 @@ new #[Layout('layouts::public')] #[Title('Haz tu pedido')] class extends Compone
             'phone' => Store::phone(),
             'packagingFee' => (float) Setting::value('packaging_fee', '0'),
             'deliveryFee' => (float) Setting::value('delivery_fee', '0'),
+            'slots' => $this->slots(),
         ];
+    }
+
+    /**
+     * Horas que se pueden elegir ahora, para el selector del formulario.
+     *
+     * @return array<int, array{value: string, label: string, at: int}>
+     */
+    protected function slots(): array
+    {
+        return collect(Store::pickupSlots())->map(fn (array $slot) => ['value' => $slot['value'], 'label' => $slot['label'], 'at' => $slot['at']->getTimestampMs()])->values()->all();
     }
 
     /**
@@ -62,7 +73,7 @@ new #[Layout('layouts::public')] #[Title('Haz tu pedido')] class extends Compone
      *
      * @param  array<int, mixed>  $lines
      * @param  array<string, mixed>  $form
-     * @return array{ok: bool, errors?: array<string, string>}
+     * @return array{ok: bool, errors?: array<string, string>, slots?: array<int, array{value: string, label: string, at: int}>}
      */
     #[Renderless]
     public function place(array $lines, array $form): array
@@ -75,7 +86,10 @@ new #[Layout('layouts::public')] #[Title('Haz tu pedido')] class extends Compone
         try {
             $order = OnlineOrder::place($form + ['lines' => $lines], request()->ip() ?? 'desconocido');
         } catch (ValidationException $e) {
-            return ['ok' => false, 'errors' => collect($e->errors())->map(fn ($messages) => $messages[0])->all()];
+            $errors = collect($e->errors())->map(fn ($messages) => $messages[0])->all();
+
+            // Si la hora elegida ya no se ofrece, el formulario recibe la lista al día para elegir otra.
+            return ['ok' => false, 'errors' => $errors] + (isset($errors['pickup']) ? ['slots' => $this->slots()] : []);
         }
 
         $this->redirect(route('pedido', $order->public_token));
@@ -90,7 +104,7 @@ new #[Layout('layouts::public')] #[Title('Haz tu pedido')] class extends Compone
     $ordering = $store['canOrder'];
 @endphp
 
-<div x-data="orderPage(@js($this->catalog), @js($store))" class="min-h-dvh pb-32">
+<div x-data="orderPage(@js($this->catalog), @js($store), @js(['lines' => OnlineOrder::MAX_LINES, 'quantity' => OnlineOrder::MAX_QUANTITY, 'leadMinutes' => Store::PICKUP_LEAD_MINUTES]))" class="min-h-dvh pb-32">
     {{-- Encabezado --}}
     <header class="bg-brand flex flex-col items-center rounded-b-3xl px-5 pt-[max(1.5rem,env(safe-area-inset-top))] pb-6 text-center shadow-[0_6px_20px_-12px_rgb(78_44_17/0.45)]">
         <x-logo class="size-40 shadow-xl ring-4 ring-white/80 sm:size-44" :res="512" />
@@ -144,18 +158,25 @@ new #[Layout('layouts::public')] #[Title('Haz tu pedido')] class extends Compone
                 <h2 class="section-title px-1" x-text="group.name"></h2>
                 <ul class="list">
                     <template x-for="p in group.products" :key="p.id">
-                        <li class="flex items-center gap-3 py-3 pr-3 pl-4" :class="p.soldOut && 'opacity-55'">
-                            <div class="min-w-0 flex-1">
+                        <li class="relative flex flex-wrap items-center gap-x-3 gap-y-2 py-3 pr-3 pl-4" :class="p.soldOut && 'opacity-55'">
+                            @if ($ordering)
+                                {{-- Lo que se personaliza se abre tocando cualquier parte de la fila, como las fichas de Vender. --}}
+                                <button type="button" x-show="customizable(p) && ! p.soldOut" @click="tap(p)" class="absolute inset-0 touch-manipulation" :aria-label="'Elegir ' + p.name"></button>
+                            @endif
+                            {{-- Sin min-w-0 y con wrap: en pantallas angostas el contador baja a su propio renglón en vez de encimarse al nombre. --}}
+                            <div class="pointer-events-none flex-1 basis-24">
                                 <p class="font-semibold" x-text="p.name"></p>
                                 <p class="text-sm text-muted" x-show="p.soldOut" x-cloak>Agotado por hoy</p>
-                                <p class="text-sm text-muted" x-show="! p.soldOut && customizable(p)" x-cloak>Personalízalo a tu gusto</p>
+                                <span class="badge mt-0.5 bg-limon text-on-limon" x-show="! p.soldOut && countOf(p) > 0" x-cloak x-text="countOf(p) + ' en tu pedido'"></span>
                             </div>
-                            <span class="num text-xl font-bold" x-text="money(p.price)"></span>
+                            <span class="num pointer-events-none text-xl font-bold" x-text="money(p.price)"></span>
                             @if ($ordering)
-                                <div class="flex items-center gap-1">
-                                    <button type="button" x-show="plainCount(p) > 0 && ! customizable(p)" x-cloak @click="changeQty(p, -1)" class="btn-icon size-10" :aria-label="'Quitar uno de ' + p.name"><x-icon name="minus" class="size-4" /></button>
-                                    <span class="num w-6 text-center text-lg font-bold" x-show="countOf(p) > 0" x-cloak x-text="countOf(p)"></span>
-                                    <button type="button" @click="tap(p)" :disabled="p.soldOut" class="btn-primary size-10 justify-center !px-0 disabled:opacity-40" :aria-label="'Agregar ' + p.name"><x-icon name="plus" class="size-5" /></button>
+                                <div class="ml-auto shrink-0">
+                                    <span x-show="customizable(p)" class="pointer-events-none grid size-10 place-items-center rounded-xl bg-chile text-white" :class="p.soldOut && 'opacity-40'"><x-icon name="plus" class="size-5" /></span>
+                                    <div x-show="! customizable(p)">
+                                        <button type="button" x-show="plainQty(p) === 0" @click="quickAdd(p, 1)" :disabled="p.soldOut" class="btn-primary size-10 justify-center !px-0 disabled:opacity-40" :aria-label="'Agregar ' + p.name"><x-icon name="plus" class="size-5" /></button>
+                                        <x-stepper x-show="plainQty(p) > 0" x-cloak value="plainQty(p)" less="quickAdd(p, -1)" more="quickAdd(p, 1)" label="p.name" size="size-10" remove />
+                                    </div>
                                 </div>
                             @endif
                         </li>
@@ -179,84 +200,34 @@ new #[Layout('layouts::public')] #[Title('Haz tu pedido')] class extends Compone
         </div>
     @endif
 
-    {{-- Personalizar un producto --}}
-    <x-sheet title="Personalizar" open="editor !== null" dismiss="editor = null" x-text="editor ? editor.product.name : ''">
-        <template x-if="editor">
-            <div class="space-y-5">
-                <div x-show="editor.product.options.length" class="space-y-4">
-                    <template x-for="g in editor.product.options" :key="g.id">
-                        <div>
-                            <p class="label"><span x-text="g.name"></span> <span class="font-normal text-muted" x-text="g.required ? '(elige una)' : '(opcional)'"></span></p>
-                            <div class="flex flex-wrap gap-2">
-                                <template x-for="c in g.choices" :key="c.id">
-                                    <button type="button" class="chip" :aria-pressed="editor.choices[g.id] === c.id" @click="editor.choices[g.id] = (editor.choices[g.id] === c.id && ! g.required) ? null : c.id">
-                                        <span x-text="c.name"></span> <span class="num ml-1 font-normal" x-show="c.price > 0" x-text="'+' + money(c.price)"></span>
-                                    </button>
-                                </template>
-                            </div>
-                        </div>
-                    </template>
-                </div>
-                <div x-show="editor.product.without.length">
-                    <p class="label">Sin</p>
-                    <div class="flex flex-wrap gap-2">
-                        <template x-for="w in editor.product.without" :key="w.id">
-                            <button type="button" class="chip" :aria-pressed="editor.without.includes(w.id)" @click="toggle(editor.without, w.id)" x-text="'Sin ' + w.name.toLowerCase()"></button>
-                        </template>
-                    </div>
-                </div>
-                <div x-show="editor.product.extras.length">
-                    <p class="label">Extras</p>
-                    <div class="flex flex-wrap gap-2">
-                        <template x-for="e in editor.product.extras" :key="e.id">
-                            <button type="button" class="chip" :aria-pressed="editor.extras.includes(e.id)" @click="toggle(editor.extras, e.id)">
-                                <span x-text="e.name"></span> <span class="num ml-1 font-normal" x-text="'+' + money(e.price)"></span>
-                            </button>
-                        </template>
-                    </div>
-                </div>
-                <div>
-                    <label class="label" for="line-notes">Nota (opcional)</label>
-                    <input id="line-notes" type="text" x-model="editor.notes" maxlength="120" class="input" placeholder="Ej. bien dorada, salsa aparte">
-                </div>
-                <div class="flex items-center justify-between gap-3">
-                    <span class="font-semibold">Cantidad</span>
-                    <div class="flex items-center gap-2">
-                        <button type="button" class="btn-icon size-11" @click="editor.qty = Math.max(1, editor.qty - 1)" aria-label="Menos"><x-icon name="minus" class="size-4" /></button>
-                        <span class="num w-8 text-center text-xl font-bold" x-text="editor.qty"></span>
-                        <button type="button" class="btn-icon size-11" @click="editor.qty = Math.min(20, editor.qty + 1)" aria-label="Más"><x-icon name="plus" class="size-4" /></button>
-                    </div>
-                </div>
-                <p class="error" x-show="editorError" x-text="editorError" x-cloak></p>
-            </div>
-        </template>
-        <x-slot:footer>
-            <button type="button" class="btn-primary btn-lg w-full" @click="saveEditor()">
-                <span x-text="'Agregar ' + money(editorTotal())"></span>
-            </button>
-        </x-slot:footer>
-    </x-sheet>
-
     {{-- Mi pedido --}}
     @if ($ordering)
         <x-sheet title="Mi pedido" open="cart" dismiss="cart = false">
             <div class="space-y-5">
-                <ul class="divide-y divide-line rounded-2xl border border-line">
+                <ul class="space-y-2">
                     <template x-for="(l, i) in lines" :key="l.key">
-                        <li class="flex items-start gap-3 p-3">
-                            <div class="min-w-0 flex-1">
-                                <p class="font-semibold" x-text="l.product.name"></p>
-                                <p class="text-sm text-muted" x-show="describe(l)" x-text="describe(l)"></p>
+                        <li class="rounded-2xl border border-line bg-surface p-3">
+                            <div class="flex items-start justify-between gap-3">
+                                <div class="min-w-0 flex-1">
+                                    <p class="font-semibold" x-text="l.product.name"></p>
+                                    <div class="mt-1 flex flex-wrap items-center gap-1">
+                                        <template x-for="tag in tags(l)" :key="tag.text">
+                                            <span class="badge" :class="{ 'bg-limon text-on-limon': tag.tone === 'choice', 'bg-chile-soft text-chile': tag.tone === 'without', 'bg-salsa-soft text-salsa': tag.tone === 'extra' }" x-text="tag.text"></span>
+                                        </template>
+                                        <span class="text-sm text-muted" x-show="! tags(l).length && ! l.notes && customizable(l.product)">Como viene</span>
+                                    </div>
+                                    <p class="mt-1 text-sm text-muted italic" x-show="l.notes" x-text="'“' + l.notes + '”'"></p>
+                                </div>
+                                <span class="num text-lg font-bold" x-text="money(lineTotal(l))"></span>
                             </div>
-                            <div class="flex items-center gap-1">
-                                <button type="button" class="btn-icon size-9" @click="bump(i, -1)" :aria-label="'Menos ' + l.product.name"><x-icon name="minus" class="size-4" /></button>
-                                <span class="num w-6 text-center font-bold" x-text="l.qty"></span>
-                                <button type="button" class="btn-icon size-9" @click="bump(i, 1)" :aria-label="'Más ' + l.product.name"><x-icon name="plus" class="size-4" /></button>
+                            <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
+                                <x-stepper value="l.qty" less="bump(i, -1)" more="bump(i, 1)" set="setQty(i, $event.target.value)" label="l.product.name" size="size-10" remove />
+                                <button type="button" class="btn-quiet ml-auto" @click="openEditor(l.product, i)"><x-icon name="pencil" class="size-4" /> Editar</button>
                             </div>
-                            <span class="num w-16 text-right font-bold" x-text="money(lineTotal(l))"></span>
                         </li>
                     </template>
                 </ul>
+                <button type="button" class="btn w-full" @click="cart = false"><x-icon name="plus" class="size-4" /> Agregar algo más</button>
                 <p class="error" x-show="errors.lines" x-text="errors.lines" x-cloak></p>
 
                 <div>
@@ -270,14 +241,40 @@ new #[Layout('layouts::public')] #[Title('Haz tu pedido')] class extends Compone
                     <p class="error" x-show="errors.phone" x-text="errors.phone" x-cloak></p>
                 </div>
 
-                <div>
-                    <p class="label">¿Cómo lo quieres?</p>
-                    <div class="segmented" role="group" aria-label="Servicio">
-                        <button type="button" @click="form.service = 'togo'" :aria-pressed="form.service === 'togo'">Paso a recoger</button>
-                        <button type="button" @click="if (store.delivery) form.service = 'delivery'" :aria-pressed="form.service === 'delivery'" :aria-disabled="! store.delivery" :class="! store.delivery && 'opacity-45'">A domicilio</button>
+                <fieldset>
+                    <legend class="label">¿Cómo lo quieres?</legend>
+                    <div class="space-y-2" role="radiogroup">
+                        <template x-for="o in serviceOptions()" :key="o.key">
+                            <button type="button" role="radio" :aria-checked="form.service === o.key" :aria-disabled="! o.enabled" @click="o.enabled && (form.service = o.key)"
+                                    class="flex w-full items-center gap-3 rounded-2xl border-2 px-3.5 py-3 text-left motion-safe:transition"
+                                    :class="[form.service === o.key ? 'border-limon bg-limon-soft' : 'border-line bg-surface', ! o.enabled && 'opacity-50']">
+                                <span class="grid size-5 shrink-0 place-items-center rounded-full border-2" :class="form.service === o.key ? 'border-ink' : 'border-line'">
+                                    <span class="size-2.5 rounded-full bg-ink" x-show="form.service === o.key" x-cloak></span>
+                                </span>
+                                <span class="min-w-0 flex-1">
+                                    <span class="block font-semibold" x-text="o.title"></span>
+                                    <span class="block text-sm text-muted" x-text="o.text"></span>
+                                </span>
+                            </button>
+                        </template>
                     </div>
-                    <p class="hint mt-2" x-show="! store.delivery" x-text="store.deliveryOffMessage" x-cloak></p>
                     <p class="error" x-show="errors.service" x-text="errors.service" x-cloak></p>
+                </fieldset>
+
+                <div id="c-when">
+                    <p class="label" x-text="whenLabel()"></p>
+                    <div class="segmented" role="group" aria-label="Cuándo">
+                        <button type="button" @click="form.when = 'asap'" :aria-pressed="form.when === 'asap'">Lo antes posible</button>
+                        <button type="button" x-show="visibleSlots().length" @click="form.when = 'later'; $nextTick(() => $refs.pickup.focus())" :aria-pressed="form.when === 'later'">Elegir hora</button>
+                    </div>
+                    <div x-show="form.when === 'later'" x-cloak class="mt-2">
+                        <label class="sr-only" for="c-pickup">Hora</label>
+                        <select id="c-pickup" x-ref="pickup" x-model="form.pickup" @change="errors.pickup = ''" class="input">
+                            <option value="">Elige una hora</option>
+                            <template x-for="s in visibleSlots()" :key="s.value"><option :value="s.value" x-text="s.label" :selected="form.pickup === s.value"></option></template>
+                        </select>
+                    </div>
+                    <p class="error" x-show="errors.pickup" x-text="errors.pickup" x-cloak></p>
                 </div>
 
                 <div x-show="form.service === 'delivery'" x-cloak class="space-y-4">
@@ -307,7 +304,7 @@ new #[Layout('layouts::public')] #[Title('Haz tu pedido')] class extends Compone
                     <div class="flex justify-between" x-show="fees().delivery > 0" x-cloak><dt>Envío</dt><dd class="num" x-text="money(fees().delivery)"></dd></div>
                     <div class="flex justify-between border-t border-line pt-2 text-xl font-bold"><dt>Total</dt><dd class="num" x-text="money(total())"></dd></div>
                 </dl>
-                <p class="hint">Pagas cuando {{ '' }}<span x-text="form.service === 'delivery' ? 'te lo entregamos' : 'recoges tu pedido'"></span>. La taquería primero confirma tu pedido y aquí mismo verás si lo aceptó.</p>
+                <p class="hint">Pagas cuando {{ '' }}<span x-text="{ delivery: 'te lo entregamos', here: 'llegues' }[form.service] ?? 'recoges tu pedido'"></span>. La taquería primero confirma tu pedido y aquí mismo verás si lo aceptó.</p>
                 <p class="error" x-show="errors.store" x-text="errors.store" x-cloak></p>
                 <div x-show="errors.prices" x-cloak class="space-y-2">
                     <p class="error" x-text="errors.prices"></p>
@@ -323,5 +320,60 @@ new #[Layout('layouts::public')] #[Title('Haz tu pedido')] class extends Compone
             </x-slot:footer>
         </x-sheet>
     @endif
+
+    {{-- Personalizar un producto. Va después de Mi pedido: al editar una partida se abre encima del carrito, y los dos comparten la pila del botón atrás. --}}
+    <x-sheet title="Personalizar" open="editor !== null" dismiss="closeEditor()" x-text="editor ? editor.product.name : ''">
+        <template x-if="editor">
+            <div class="space-y-5">
+                <p class="rounded-xl bg-limon-soft px-3 py-2 text-sm font-medium" x-show="editingLine === null && countOf(editor.product) > 0" x-text="'Ya tienes ' + countOf(editor.product) + ' en tu pedido. Esto se agrega como otra partida.'"></p>
+                <div x-show="editor.product.options.length" class="space-y-4">
+                    <template x-for="g in editor.product.options" :key="g.id">
+                        <div :id="'group-' + g.id" class="scroll-mt-2">
+                            <p class="label"><span x-text="g.name"></span> <span class="font-normal" :class="missingGroup === g.id ? 'text-chile' : 'text-muted'" x-text="g.required ? '(elige una)' : '(opcional)'"></span></p>
+                            <div class="flex flex-wrap gap-2">
+                                <template x-for="c in g.choices" :key="c.id">
+                                    <button type="button" class="chip" :aria-pressed="editor.choices[g.id] === c.id" @click="pick(g, c)">
+                                        <span x-text="c.name"></span> <span class="num ml-1 font-normal" x-show="c.price > 0" x-text="'+' + money(c.price)"></span>
+                                    </button>
+                                </template>
+                            </div>
+                            <p class="error" x-show="missingGroup === g.id" x-cloak x-text="'Elige ' + g.name.toLowerCase() + ' para continuar.'"></p>
+                        </div>
+                    </template>
+                </div>
+                <div x-show="editor.product.without.length">
+                    <p class="label">Quitar</p>
+                    <div class="flex flex-wrap gap-2">
+                        <template x-for="w in editor.product.without" :key="w.id">
+                            <button type="button" class="chip" :aria-pressed="editor.without.includes(w.id)" @click="toggle(editor.without, w.id)" x-text="'Sin ' + w.name.toLowerCase()"></button>
+                        </template>
+                    </div>
+                </div>
+                <div x-show="editor.product.extras.length">
+                    <p class="label">Extras</p>
+                    <div class="flex flex-wrap gap-2">
+                        <template x-for="e in editor.product.extras" :key="e.id">
+                            <button type="button" class="chip" :aria-pressed="editor.extras.includes(e.id)" @click="toggle(editor.extras, e.id)">
+                                <span x-text="e.name"></span> <span class="num ml-1 font-normal" x-text="'+' + money(e.price)"></span>
+                            </button>
+                        </template>
+                    </div>
+                </div>
+                <div>
+                    <label class="label" for="line-notes">Nota (opcional)</label>
+                    <input id="line-notes" type="text" x-model="editor.notes" maxlength="120" class="input" placeholder="Ej. bien dorada, salsa aparte">
+                </div>
+                <button type="button" class="btn-quiet-danger" x-show="editingLine !== null" x-cloak @click="removeEditing()"><x-icon name="trash" class="size-4" /> Quitar del pedido</button>
+            </div>
+        </template>
+        <x-slot:footer>
+            <div class="flex flex-wrap items-center justify-center gap-3">
+                <x-stepper value="editorQty()" less="stepEditor(-1)" more="stepEditor(1)" set="editor.qty = clampQty($event.target.value)" label="editor ? editor.product.name : ''" />
+                <button type="button" class="btn-primary btn-lg min-w-0 grow basis-40" @click="saveEditor()">
+                    <span x-text="(editingLine === null ? 'Agregar ' : 'Guardar ') + money(editorTotal())"></span>
+                </button>
+            </div>
+        </x-slot:footer>
+    </x-sheet>
 </div>
 

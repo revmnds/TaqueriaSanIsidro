@@ -404,6 +404,9 @@ new #[Title('Vender')] class extends Component
             // Si cambian los productos de un pedido que ya estaba listo o entregado, vuelve a la cocina.
             $changed = $order->exists && OrderBuilder::signature($order->items) !== OrderBuilder::signature($built['items']);
 
+            // Pasar de comer aquí a para llevar, o mover la hora, no regresa el pedido a la cocina, pero hay que empacarlo o ajustar el tiempo: se marca como cambiado.
+            $rearranged = $order->exists && (($order->service ?? 'here') !== $this->service || $order->pickup_at?->format('H:i') !== $this->pickupAt()?->format('H:i'));
+
             $paid = $status === OrderStatus::Paid;
             $fee = $this->feeFor($this->service, $order->exists ? $order : $undone);
             $base = $built['total'] + $fee;
@@ -436,6 +439,8 @@ new #[Title('Vender')] class extends Component
 
             if ($changed) {
                 $order->fill(['ready_at' => null, 'dispatched_at' => null, 'delivered_at' => null, 'changed_at' => now()]);
+            } elseif ($rearranged) {
+                $order->fill(['changed_at' => now()]);
             }
 
             $order->save();

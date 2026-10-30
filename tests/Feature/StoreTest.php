@@ -31,6 +31,32 @@ class StoreTest extends TestCase
         $this->assertFalse(Store::isOpen($this->at('2026-10-14 21:00')), 'miércoles');
     }
 
+    public function test_pickup_hours_run_every_quarter_hour_from_the_lead_time_until_closing(): void
+    {
+        $slots = Store::pickupSlots($this->at('2026-10-15 20:30'));
+
+        $this->assertSame('21:00', $slots[0]['value']);
+        $this->assertSame('9:00 pm', $slots[0]['label']);
+        $this->assertSame('23:45', end($slots)['value'], 'la hora de cierre ya no se ofrece');
+        $this->assertCount(12, $slots);
+        $this->assertSame('20:45', Store::pickupSlots($this->at('2026-10-15 20:25'))[0]['value'], 'justo 20 minutos después cuenta');
+    }
+
+    public function test_pickup_hours_cross_midnight_and_are_empty_when_no_schedule_covers_the_moment(): void
+    {
+        $schedule = Store::schedule();
+        $schedule['fri'] = ['open' => true, 'from' => '18:00', 'to' => '02:00'];
+        Store::saveSchedule($schedule);
+        Setting::flush();
+
+        $slots = Store::pickupSlots($this->at('2026-10-16 23:50'));
+
+        $this->assertSame(['00:15', '00:30', '00:45', '01:00', '01:15', '01:30', '01:45'], array_column($slots, 'value'));
+        $this->assertSame('12:15 am', $slots[0]['label']);
+        $this->assertSame([], Store::pickupSlots($this->at('2026-10-17 02:00')), 'a la hora de cierre');
+        $this->assertSame([], Store::pickupSlots($this->at('2026-10-19 21:00')), 'lunes cerrado');
+    }
+
     public function test_a_closing_time_after_midnight_belongs_to_the_day_that_opened(): void
     {
         $schedule = Store::schedule();

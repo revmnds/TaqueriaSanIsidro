@@ -32,6 +32,11 @@ class Store
 
     public const DELIVERY_OFF_MESSAGE = 'La taquería no está aceptando órdenes a domicilio, solo para pasar a recoger.';
 
+    /** Las horas que un cliente puede elegir van de 15 en 15 minutos, y la primera deja 20 para que el taquero acepte y prepare. */
+    public const PICKUP_STEP_MINUTES = 15;
+
+    public const PICKUP_LEAD_MINUTES = 20;
+
     /** Jueves a domingo, de 8 pm a 12 am. */
     public static function defaultSchedule(): array
     {
@@ -287,6 +292,33 @@ class Store
         $end = $day->setTimeFromTimeString($row['to']);
 
         return ['start' => $start, 'end' => $end->lessThanOrEqualTo($start) ? $end->addDay() : $end];
+    }
+
+    /**
+     * Horas que un cliente puede elegir para su pedido: desde que pasa el tiempo de aviso hasta antes de cerrar.
+     * Si el horario cruza la medianoche, las de la madrugada siguen en la lista (12:15 am va después de 11:45 pm).
+     * Vacío si ningún horario cubre este momento (por ejemplo, abierta a mano fuera de horario).
+     *
+     * @return array<int, array{value: string, label: string, at: CarbonImmutable}>
+     */
+    public static function pickupSlots(?CarbonInterface $at = null): array
+    {
+        $now = self::now($at);
+        $window = self::currentWindow($now);
+
+        if ($window === null) {
+            return [];
+        }
+
+        $first = $now->addMinutes(self::PICKUP_LEAD_MINUTES)->startOfMinute();
+        $first = $first->addMinutes((self::PICKUP_STEP_MINUTES - $first->minute % self::PICKUP_STEP_MINUTES) % self::PICKUP_STEP_MINUTES);
+
+        $slots = [];
+        for ($time = $first; $time->lessThan($window['end']); $time = $time->addMinutes(self::PICKUP_STEP_MINUTES)) {
+            $slots[] = ['value' => $time->format('H:i'), 'label' => $time->format('g:i a'), 'at' => $time];
+        }
+
+        return $slots;
     }
 
     public static function nextOpening(?CarbonInterface $at = null): ?CarbonImmutable

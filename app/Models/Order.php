@@ -17,7 +17,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
-#[Fillable(['source', 'customer_phone', 'telegram_chat_id', 'public_token', 'accepted_at', 'operation_token', 'replaces_order_id', 'user_id', 'daily_number', 'status', 'label', 'service', 'delivery_address', 'delivery_phone', 'delivery_notes', 'payment_method', 'payment_reference', 'total', 'packaging_fee', 'delivery_fee', 'discount', 'tip', 'notes', 'sold_at', 'pickup_at', 'paid_at', 'ready_at', 'dispatched_at', 'delivered_at', 'cancelled_at', 'cancel_reason', 'changed_at'])]
+#[Fillable(['source', 'customer_phone', 'telegram_chat_id', 'public_token', 'accepted_at', 'operation_token', 'replaces_order_id', 'user_id', 'daily_number', 'status', 'label', 'service', 'delivery_address', 'delivery_phone', 'delivery_notes', 'payment_method', 'payment_reference', 'total', 'packaging_fee', 'delivery_fee', 'discount', 'tip', 'notes', 'sold_at', 'pickup_at', 'paid_at', 'ready_at', 'arrived_at', 'dispatched_at', 'delivered_at', 'cancelled_at', 'cancel_reason', 'changed_at'])]
 class Order extends Model
 {
     protected static function booted(): void
@@ -27,11 +27,12 @@ class Order extends Model
         });
 
         // Pedidos, cocina y corte se enteran de cualquier cambio, sea cual sea el origen del pedido.
-        // Al cliente solo se le avisa de lo que ve en su página (aceptado, listo, en camino, entregado, cancelado).
+        // Al cliente solo se le avisa de lo que ve en su página (aceptado, listo, en camino, entregado, cancelado)
+        // y de que el taquero cambió su pedido.
         static::updated(function (Order $order) {
             OnlineOrder::broadcast(new OrdersChanged($order));
 
-            if ($order->source === 'online' && $order->public_token && $order->wasChanged(['status', 'accepted_at', 'ready_at', 'dispatched_at', 'delivered_at', 'cancelled_at'])) {
+            if ($order->source === 'online' && $order->public_token && ($order->wasChanged(['status', 'accepted_at', 'ready_at', 'dispatched_at', 'delivered_at', 'cancelled_at']) || ($order->changed_at && $order->wasChanged('changed_at')))) {
                 OnlineOrder::broadcast(new OnlineOrderUpdated($order));
             }
         });
@@ -60,6 +61,7 @@ class Order extends Model
             'accepted_at' => 'datetime',
             'pickup_at' => 'datetime',
             'ready_at' => 'datetime',
+            'arrived_at' => 'datetime',
             'paid_at' => 'datetime',
             'delivered_at' => 'datetime',
             'cancelled_at' => 'datetime',

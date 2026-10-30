@@ -46,6 +46,13 @@ class TelegramNotifier
             return;
         }
 
+        // El taquero cambió el pedido (productos, servicio u hora): se le dice al cliente cómo quedó, una vez por cambio.
+        if ($order->changed_at && Cache::add('telegram:edited:'.$order->id.':'.$order->changed_at->timestamp, true, now()->addDay())) {
+            Telegram::send($order->telegram_chat_id, '<b>Actualizamos tu pedido</b>'."\n".Telegram::esc(self::whenAndHow($order)).".\nTotal: ".money($order->total).".\n\nSeguimiento: ".route('pedido', $order->public_token));
+
+            return;
+        }
+
         $stage = $order->customerStage();
 
         // Solo se avisa de cada paso una vez, y el de "recibido" ya se mandó al hacer el pedido.
@@ -91,6 +98,37 @@ class TelegramNotifier
         }
     }
 
+    /** Recordatorio al taquero de un pedido con hora que ya está por llegar y no está listo. */
+    public static function remindSchedule(Order $order): void
+    {
+        if (! Telegram::enabled()) {
+            return;
+        }
+
+        $order = $order->fresh('items') ?? $order;
+        $minutes = max(0, (int) now()->diffInMinutes($order->pickup_at, false));
+
+        foreach (Telegram::staffChats() as $chat) {
+            Telegram::send((int) $chat['id'], '<b>Se acerca la hora</b>'."\n".Telegram::esc($order->label ?: 'Pedido').($order->daily_number ? ' (#'.$order->daily_number.')' : '').': '.$order->scheduleVerb().' a las '.$order->pickup_at->format('g:i a').' (en '.$minutes." min).\n".Telegram::esc($order->itemsSummary()), self::staffKeyboard($order));
+        }
+    }
+
+    /** El cliente avisó que ya llegó: mensaje nuevo al taquero (para que suene) y se actualiza el que ya tenía. */
+    public static function arrived(Order $order): void
+    {
+        if (! Telegram::enabled()) {
+            return;
+        }
+
+        $order = $order->fresh('items') ?? $order;
+
+        foreach (Telegram::staffChats() as $chat) {
+            Telegram::send((int) $chat['id'], '<b>Ya llegó '.Telegram::esc($order->label).'</b>'."\n#".$order->daily_number.' ('.$order->serviceLabel().'): '.Telegram::esc($order->itemsSummary()).'.', self::staffKeyboard($order));
+        }
+
+        self::refreshStaff($order);
+    }
+
     /** Resumen del día para el taquero al cerrar. */
     public static function summary(): void
     {
@@ -129,9 +167,17 @@ class TelegramNotifier
         if ($order->isDelivery()) {
             $lines[] = 'A domicilio: '.Telegram::esc($order->delivery_address).($order->delivery_notes ? ' ('.Telegram::esc($order->delivery_notes).')' : '');
         } elseif ($order->isOnline()) {
-            $lines[] = 'Pasa a recoger';
+            $lines[] = $order->service === 'here' ? 'Comer aquí' : 'Pasa a recoger';
         } elseif ($service = $order->serviceLabel()) {
             $lines[] = $service;
+        }
+
+        if ($order->pickup_at) {
+            $lines[] = $order->scheduleVerb().' a las '.$order->pickup_at->format('g:i a');
+        }
+
+        if ($order->arrived_at && ! $order->delivered_at) {
+            $lines[] = '<b>Ya llegó</b>';
         }
 
         if ($phone = $order->customer_phone ?: $order->delivery_phone) {
@@ -164,6 +210,18 @@ class TelegramNotifier
         }
 
         return implode("\n", $lines);
+    }
+
+    /** "Para llevar, a las 8:45 pm": cómo y cuándo quedó el pedido, dicho para el cliente. */
+    protected static function whenAndHow(Order $order): string
+    {
+        $how = match ($order->service) {
+            'delivery' => 'A domicilio',
+            'here' => 'Para comer aquí',
+            default => 'Para llevar',
+        };
+
+        return $how.($order->pickup_at ? ', a las '.$order->pickup_at->format('g:i a') : '');
     }
 
     /** Cómo va el pedido, para el pie del mensaje del taquero; null mientras sigue por aceptar. */

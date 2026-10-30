@@ -48,6 +48,27 @@ new #[Layout('layouts::public')] #[Title('Tu pedido')] class extends Component
         return ['Recibido', 'Aceptado', 'Preparando', $this->order->isDelivery() ? 'Listo / en camino' : 'Listo para recoger', 'Entregado'];
     }
 
+    /** El botón "Ya llegué" aparece cuando el pedido ya se aceptó, no es a domicilio y todavía no se entrega. */
+    #[Computed]
+    public function canArrive(): bool
+    {
+        $order = $this->order;
+
+        return in_array($order->status, [OrderStatus::Open, OrderStatus::Paid], true)
+            && ! $order->isDelivery() && $order->arrived_at === null && $order->delivered_at === null;
+    }
+
+    public function arrive(): void
+    {
+        $order = $this->order;
+
+        if ($order->arrived_at === null && ! OnlineOrder::arrive($order)) {
+            $this->dispatch('toast', message: 'No pudimos avisar. Si ya estás aquí, acércate al puesto.', type: 'error');
+        }
+
+        unset($this->order, $this->stage, $this->canArrive);
+    }
+
     public function cancel(): void
     {
         if (! OnlineOrder::cancelByCustomer($this->order)) {
@@ -62,7 +83,13 @@ new #[Layout('layouts::public')] #[Title('Tu pedido')] class extends Component
 @php
     $order = $this->order;
     $stage = $this->stage;
-    $paymentNote = $order->isDelivery() ? 'Pagas cuando te lo entregamos.' : 'Pagas cuando recoges tu pedido.';
+    $paymentNote = match ($order->service) {
+        'delivery' => 'Pagas cuando te lo entregamos.',
+        'here' => 'Pagas en el puesto cuando llegues.',
+        default => 'Pagas cuando recoges tu pedido.',
+    };
+    // El taquero cambió el pedido hace poco (productos, servicio u hora): se le avisa al cliente que revise.
+    $edited = $order->changed_at?->gt(now()->subHour()) && in_array($order->status, [OrderStatus::Open, OrderStatus::Paid], true);
 @endphp
 
 <div class="mx-auto min-h-dvh max-w-xl pb-10"
@@ -95,6 +122,16 @@ new #[Layout('layouts::public')] #[Title('Tu pedido')] class extends Component
                     </li>
                 @endforeach
             </ol>
+        @endif
+
+        @if ($edited)
+            <p class="rounded-2xl bg-limon-soft px-4 py-3 text-[15px] font-medium" role="status">La taquería cambió tu pedido. Revisa los productos, la hora y el total.</p>
+        @endif
+
+        @if ($this->canArrive)
+            <button type="button" class="btn-primary btn-lg w-full" wire:click="arrive" wire:loading.attr="disabled" wire:target="arrive">Ya llegué</button>
+        @elseif ($order->arrived_at && ! $order->delivered_at && in_array($order->status, [OrderStatus::Open, OrderStatus::Paid], true))
+            <p class="rounded-2xl bg-salsa-soft px-4 py-3 text-[15px] font-medium" role="status">Avisamos que ya llegaste. En un momento te atienden.</p>
         @endif
 
         <section class="card space-y-3">
@@ -134,7 +171,8 @@ new #[Layout('layouts::public')] #[Title('Tu pedido')] class extends Component
         </section>
 
         <section class="card space-y-1 text-[15px]">
-            <p><span class="text-muted">{{ $order->isDelivery() ? 'A domicilio' : 'Paso a recoger' }}</span></p>
+            <p><span class="font-semibold">{{ match ($order->service) { 'delivery' => 'A domicilio', 'here' => 'Comer aquí', default => 'Paso a recoger' } }}</span></p>
+            <p class="text-muted">{{ $order->pickup_at ? match ($order->service) { 'delivery' => 'Te lo llevamos', 'here' => 'Llegas', default => 'Pasas' }.' a las '.$order->pickup_at->format('g:i a') : 'Lo antes posible' }}</p>
             @if ($order->isDelivery())
                 <p class="font-semibold">{{ $order->delivery_address }}</p>
                 @if ($order->delivery_notes)

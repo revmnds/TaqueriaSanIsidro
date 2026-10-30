@@ -8,6 +8,7 @@ use App\Events\OnlineOrderUpdated;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Setting;
+use Carbon\CarbonInterface;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Cache;
@@ -40,6 +41,9 @@ class OnlineOrder
 
     public const MAX_WAITING = 25;
 
+    /** Un pedido con hora deja de poder aceptarse cuando pasa su hora con este margen: el cliente ya no lo espera. */
+    public const PICKUP_GRACE_MINUTES = 10;
+
     /** Un pedido que nadie acepta ni rechaza en este tiempo se cancela solo y el cliente lo ve. */
     public const EXPIRE_MINUTES = 90;
 
@@ -58,7 +62,7 @@ class OnlineOrder
      * Recibe lo que mandó el navegador y crea el pedido "Por aceptar". Todo se vuelve a validar y
      * a calcular aquí: precios, extras, cantidades y el servicio disponible salen de la base y los ajustes.
      *
-     * @param  array{token?: string, name?: mixed, phone?: mixed, service?: mixed, address?: mixed, references?: mixed, notes?: mixed, lines?: mixed}  $input
+     * @param  array{token?: string, name?: mixed, phone?: mixed, service?: mixed, pickup?: mixed, address?: mixed, references?: mixed, notes?: mixed, lines?: mixed}  $input
      *
      * @throws ValidationException
      */
@@ -92,8 +96,8 @@ class OnlineOrder
         if ($phone === null) {
             $errors['phone'] = 'Escribe tu teléfono a 10 dígitos.';
         }
-        if (! in_array($service, ['togo', 'delivery'], true)) {
-            $errors['service'] = 'Elige si pasas a recoger o si es a domicilio.';
+        if (! in_array($service, ['togo', 'here', 'delivery'], true)) {
+            $errors['service'] = 'Elige si pasas a recoger, comes aquí o es a domicilio.';
         } elseif ($service === 'delivery' && ! Store::deliveryEnabled()) {
             $errors['service'] = Store::deliveryOffMessage();
         } elseif ($service === 'delivery' && ($address === '' || mb_strlen($address) > 255)) {
@@ -101,6 +105,18 @@ class OnlineOrder
         }
         if (mb_strlen($references) > 160 || mb_strlen($notes) > 160) {
             $errors['notes'] = 'Las notas pueden tener hasta 160 letras.';
+        }
+
+        // Sin hora es "lo antes posible"; con hora, tiene que ser una de las que se ofrecen en este momento.
+        $pickup = $input['pickup'] ?? '';
+        $pickupAt = null;
+        if (! is_scalar($pickup)) {
+            $errors['pickup'] = 'Elige la hora de la lista.';
+        } elseif ((string) $pickup !== '') {
+            $pickupAt = collect(Store::pickupSlots())->firstWhere('value', (string) $pickup)['at'] ?? null;
+            if ($pickupAt === null) {
+                $errors['pickup'] = 'Esa hora ya no está disponible. Elige otra.';
+            }
         }
 
         if ($errors) {
@@ -129,7 +145,7 @@ class OnlineOrder
 
         // Si algún precio cambió mientras el cliente armaba su pedido, se le avisa en vez de cobrarle otra cosa.
         $expected = $input['expected_total'] ?? null;
-        $total = round($built['total'] + (float) Setting::value('packaging_fee', '0') + ($service === 'delivery' ? (float) Setting::value('delivery_fee', '0') : 0), 2);
+        $total = round($built['total'] + self::packagingFee($service) + ($service === 'delivery' ? (float) Setting::value('delivery_fee', '0') : 0), 2);
 
         if (is_numeric($expected) && abs((float) $expected - $total) > 0.009) {
             throw ValidationException::withMessages(['prices' => 'Algunos precios cambiaron mientras armabas tu pedido. Vamos a actualizar el menú: revisa el total y vuelve a enviarlo.']);
@@ -137,7 +153,7 @@ class OnlineOrder
 
         // Revisar cupos, contar el intento y crear el pedido va junto y de uno en uno: si no, dos pedidos a la vez pasarían los límites.
         try {
-            $order = Cache::lock('online-order-admission', 10)->block(5, function () use ($ip, $phone, $token, $name, $service, $address, $references, $notes, $built, $telegramChat) {
+            $order = Cache::lock('online-order-admission', 10)->block(5, function () use ($ip, $phone, $token, $name, $service, $pickupAt, $address, $references, $notes, $built, $telegramChat) {
                 if (Order::requested()->count() >= self::MAX_WAITING) {
                     throw ValidationException::withMessages(['store' => 'Hay muchos pedidos esperando respuesta. Inténtalo de nuevo en unos minutos.']);
                 }
@@ -145,12 +161,12 @@ class OnlineOrder
                 self::throttle($ip, $phone);
 
                 try {
-                    return self::create($token, $name, $phone, $service, $address, $references, $notes, $built, $telegramChat);
+                    return self::create($token, $name, $phone, $service, $pickupAt, $address, $references, $notes, $built, $telegramChat);
                 } catch (UniqueConstraintViolationException) {
                     // El mismo formulario llegó dos veces: gana el primero y el otro recibe ese mismo pedido.
                     $existing = $token ? Order::where('operation_token', $token)->where('source', 'online')->first() : null;
 
-                    return $existing ?? self::create(null, $name, $phone, $service, $address, $references, $notes, $built, $telegramChat);
+                    return $existing ?? self::create(null, $name, $phone, $service, $pickupAt, $address, $references, $notes, $built, $telegramChat);
                 }
             });
         } catch (LockTimeoutException) {
@@ -163,9 +179,9 @@ class OnlineOrder
     }
 
     /** @param  array<string, mixed>  $built */
-    protected static function create(?string $token, string $name, ?string $phone, string $service, string $address, string $references, string $notes, array $built, ?int $telegramChat = null): Order
+    protected static function create(?string $token, string $name, ?string $phone, string $service, ?CarbonInterface $pickupAt, string $address, string $references, string $notes, array $built, ?int $telegramChat = null): Order
     {
-        return DB::transaction(function () use ($token, $name, $phone, $service, $address, $references, $notes, $built, $telegramChat) {
+        return DB::transaction(function () use ($token, $name, $phone, $service, $pickupAt, $address, $references, $notes, $built, $telegramChat) {
             $delivery = $service === 'delivery';
             $order = Order::create([
                 'source' => 'online',
@@ -176,11 +192,12 @@ class OnlineOrder
                 'customer_phone' => $phone,
                 'telegram_chat_id' => $telegramChat,
                 'service' => $service,
+                'pickup_at' => $pickupAt,
                 'delivery_address' => $delivery ? $address : null,
                 'delivery_phone' => $delivery ? $phone : null,
                 'delivery_notes' => $delivery ? ($references ?: null) : null,
                 'notes' => $notes ?: null,
-                'packaging_fee' => (float) Setting::value('packaging_fee', '0'),
+                'packaging_fee' => self::packagingFee($service),
                 'delivery_fee' => $delivery ? (float) Setting::value('delivery_fee', '0') : 0,
                 'discount' => 0,
                 'tip' => 0,
@@ -194,6 +211,19 @@ class OnlineOrder
         });
     }
 
+    /** Para comer aquí no se cobra empaque, igual que en el mostrador. */
+    protected static function packagingFee(string $service): float
+    {
+        return $service === 'here' ? 0.0 : (float) Setting::value('packaging_fee', '0');
+    }
+
+    /** Venció: nadie lo atendió en el tiempo de espera, o ya pasó la hora que el cliente eligió. */
+    protected static function hasExpired(Order $order): bool
+    {
+        return $order->created_at->lt(now()->subMinutes(self::EXPIRE_MINUTES))
+            || ($order->pickup_at !== null && $order->pickup_at->lt(now()->subMinutes(self::PICKUP_GRACE_MINUTES)));
+    }
+
     /** El taquero acepta: entra a Pedidos y Cocina como cualquier pedido por cobrar, con su número del día. */
     public static function accept(Order $order): bool
     {
@@ -205,7 +235,7 @@ class OnlineOrder
             }
 
             // Un pedido que ya venció no se acepta: el cliente ya lo ve como cancelado o lo verá en su próxima consulta.
-            if ($locked->created_at->lt(now()->subMinutes(self::EXPIRE_MINUTES))) {
+            if (self::hasExpired($locked)) {
                 $locked->cancel('Nadie respondió a tiempo');
 
                 return null;
@@ -223,6 +253,31 @@ class OnlineOrder
         }));
 
         return (bool) $accepted;
+    }
+
+    /**
+     * El cliente avisa que ya llegó por su pedido, para recoger o para comer aquí. Cuenta una vez y solo mientras
+     * el pedido sigue en marcha: sin aceptar, entregado, cancelado o a domicilio no hay a quién avisarle.
+     */
+    public static function arrive(Order $order): bool
+    {
+        $arrived = DB::transaction(function () use ($order) {
+            $locked = Order::whereKey($order->id)->where('source', 'online')
+                ->whereIn('status', [OrderStatus::Open->value, OrderStatus::Paid->value])
+                ->whereNull('arrived_at')->whereNull('delivered_at')
+                ->where(fn ($q) => $q->whereNull('service')->orWhere('service', '!=', 'delivery'))
+                ->lockForUpdate()->first();
+
+            $locked?->update(['arrived_at' => now()]);
+
+            return $locked;
+        });
+
+        if ($arrived) {
+            rescue(fn () => TelegramNotifier::arrived($arrived), report: true);
+        }
+
+        return (bool) $arrived;
     }
 
     /** El taquero rechaza con un motivo que el cliente ve. */
@@ -265,7 +320,9 @@ class OnlineOrder
                 ->update(['customer_phone' => null, 'delivery_phone' => null, 'delivery_address' => null, 'delivery_notes' => null]);
         }
 
-        $stale = Order::requested()->where('created_at', '<', now()->subMinutes(self::EXPIRE_MINUTES))->get();
+        $stale = Order::requested()
+            ->where(fn ($q) => $q->where('created_at', '<', now()->subMinutes(self::EXPIRE_MINUTES))->orWhere('pickup_at', '<', now()->subMinutes(self::PICKUP_GRACE_MINUTES)))
+            ->get();
 
         $stale->each(fn (Order $order) => self::cancelRequested($order, 'Nadie respondió a tiempo'));
 

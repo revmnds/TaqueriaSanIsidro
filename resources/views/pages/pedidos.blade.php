@@ -42,6 +42,21 @@ new #[Title('Pedidos')] class extends Component
         $this->dispatch('pending-count', count: Order::pendingCount());
     }
 
+    /** Para corregir algo de lo que pidió el cliente: se acepta y se abre en Vender, donde se edita como cualquier pedido. */
+    public function acceptAndEdit(int $id): void
+    {
+        $order = Order::requested()->find($id);
+
+        if (! $order || ! OnlineOrder::accept($order)) {
+            $this->dispatch('toast', message: 'Ese pedido ya no está por aceptar. Recarga la lista.', type: 'error');
+            unset($this->requested);
+
+            return;
+        }
+
+        $this->redirect(route('vender', ['orden' => $id]), navigate: true);
+    }
+
     public function reject(int $id, string $reason = ''): void
     {
         $order = Order::requested()->find($id);
@@ -160,15 +175,21 @@ new #[Title('Pedidos')] class extends Component
                 </h2>
                 <ul class="grid gap-3 lg:grid-cols-2">
                     @foreach ($this->requested as $order)
-                        @php $waiting = $order->created_at->getTimestampMs(); @endphp
-                        <li wire:key="pr-{{ $order->id }}" class="card flex flex-col !p-0 ring-2 ring-chile/60">
+                        @php
+                            $waiting = $order->created_at->getTimestampMs();
+                            $pickup = $order->pickup_at?->getTimestampMs();
+                        @endphp
+                        <li wire:key="pr-{{ $order->id }}" class="card flex min-w-0 flex-col !p-0 ring-2 ring-chile/60">
                             <div class="flex items-start gap-3 px-4 pt-4">
                                 <span class="grid size-12 shrink-0 place-items-center rounded-xl bg-chile text-white"><x-icon name="store" class="size-6" /></span>
                                 <div class="min-w-0 flex-1">
                                     <p class="truncate font-display text-[1.5rem] leading-tight font-bold">{{ $order->label }}</p>
                                     <p class="mt-0.5 flex flex-wrap items-center gap-2 text-sm">
                                         <span class="badge bg-limon-soft text-ink">En línea</span>
-                                        <span @class(['badge', 'bg-naranja text-on-limon' => $order->isDelivery(), 'bg-sunken text-ink' => ! $order->isDelivery()])>{{ $order->isDelivery() ? 'A domicilio' : 'Pasa a recoger' }}</span>
+                                        <span @class(['badge', 'bg-naranja text-on-limon' => $order->isDelivery(), 'bg-sunken text-ink' => ! $order->isDelivery()])>{{ match ($order->service) { 'delivery' => 'A domicilio', 'here' => 'Comer aquí', default => 'Pasa a recoger' } }}</span>
+                                        @if ($pickup)
+                                            <span class="badge bg-naranja-soft text-ink"><x-icon name="clock" class="size-3.5" /> {{ $order->scheduleVerb() }} {{ $order->pickup_at->format('g:i a') }}</span>
+                                        @endif
                                         <span class="flex items-center gap-1" :class="(now - {{ $waiting }}) > 5 * 60000 ? 'font-semibold text-chile' : 'text-muted'">
                                             <x-icon name="clock" class="size-3.5" />
                                             <span x-text="(() => { const m = Math.max(0, Math.floor((now - {{ $waiting }}) / 60000)); return m < 1 ? 'recién' : (m < 60 ? 'hace ' + m + ' min' : 'hace ' + Math.floor(m / 60) + ' h') })()"></span>
@@ -220,7 +241,13 @@ new #[Title('Pedidos')] class extends Component
                                 @endforeach
                             </ul>
 
-                            <div class="flex gap-2 border-t border-line p-3">
+                            <div class="flex flex-wrap items-center gap-2 border-t border-line p-3">
+                                <div x-data="{ menu: false }" class="relative">
+                                    <button type="button" x-ref="trigger" @click="menu = !menu" @click.outside="menu = false" @keydown.escape.window="menu = false" class="btn-icon" aria-label="Más opciones"><x-icon name="more" /></button>
+                                    <div x-show="menu" x-cloak x-anchor.top-start.offset.6.fixed="$refs.trigger" x-transition.origin.bottom.left class="menu" @click="menu = false">
+                                        <button type="button" wire:click="acceptAndEdit({{ $order->id }})"><x-icon name="pencil" class="size-4 text-muted" /> Aceptar y editar</button>
+                                    </div>
+                                </div>
                                 <button type="button" class="btn flex-1" @click="rejecting = { id: {{ $order->id }}, name: @js($order->label) }; reason = ''">Rechazar</button>
                                 <button type="button" wire:click="accept({{ $order->id }})" wire:loading.attr="disabled" wire:target="accept" class="btn-primary flex-1 !border-salsa !bg-salsa !text-on-salsa"><x-icon name="check" class="size-4" /> Aceptar</button>
                             </div>
@@ -244,7 +271,7 @@ new #[Title('Pedidos')] class extends Component
                         $since = $order->sold_at->getTimestampMs();
                         $pickup = $order->pickup_at?->getTimestampMs();
                     @endphp
-                    <li wire:key="po-{{ $order->id }}" class="card flex flex-col !p-0" @if ($loop->first) data-tour="pedido" @endif>
+                    <li wire:key="po-{{ $order->id }}" class="card flex min-w-0 flex-col !p-0" @if ($loop->first) data-tour="pedido" @endif>
                         <div class="flex items-start gap-3 px-4 pt-4">
                             <span class="num grid size-12 shrink-0 place-items-center rounded-xl bg-limon text-2xl font-bold text-on-limon">{{ $order->daily_number }}</span>
                             <div class="min-w-0 flex-1">
@@ -262,6 +289,9 @@ new #[Title('Pedidos')] class extends Component
                                     @if ($order->serviceLabel() && ($order->label || $order->isDelivery()))
                                         <span @class(['badge', 'bg-naranja text-on-limon' => $order->isDelivery(), 'bg-sunken text-ink' => ! $order->isDelivery()])>{{ $order->serviceLabel() }}</span>
                                     @endif
+                                    @if ($order->arrived_at && ! $delivered)
+                                        <span class="badge bg-chile text-white">Ya llegó</span>
+                                    @endif
                                     @if ($order->dispatched_at && ! $delivered)
                                         <span class="badge bg-naranja text-on-limon">En camino</span>
                                     @endif
@@ -271,11 +301,11 @@ new #[Title('Pedidos')] class extends Component
                                     @if ($delivered)
                                         <span class="badge bg-sunken text-muted">Ya entregado</span>
                                     @elseif ($pickup)
-                                        <span class="badge bg-naranja-soft text-ink"
+                                        {{-- Puede partirse en dos renglones: en pantallas de 280 px la hora con su cuenta regresiva ensanchaba la tarjeta. --}}
+                                        <span class="badge max-w-full bg-naranja-soft text-ink !whitespace-normal"
                                               :class="({{ $pickup }} - now) < 10 * 60000 && '!bg-chile !text-white'">
-                                            <x-icon name="clock" class="size-3.5" />
-                                            {{ $order->scheduleVerb() }} {{ $order->pickup_at->format('g:i a') }}
-                                            <span x-text="(() => { const m = Math.round(({{ $pickup }} - now) / 60000); return m <= 0 ? '(ya)' : (m < 60 ? '(en ' + m + ' min)' : '(en ' + Math.floor(m / 60) + ' h ' + (m % 60) + ' min)') })()"></span>
+                                            <x-icon name="clock" class="size-3.5 shrink-0" />
+                                            <span>{{ $order->scheduleVerb() }} {{ $order->pickup_at->format('g:i a') }} <span x-text="(() => { const m = Math.round(({{ $pickup }} - now) / 60000); return m <= 0 ? '(ya)' : (m < 60 ? '(en ' + m + ' min)' : '(en ' + Math.floor(m / 60) + ' h ' + (m % 60) + ' min)') })()"></span></span>
                                         </span>
                                     @else
                                         <span class="flex items-center gap-1"
@@ -342,7 +372,7 @@ new #[Title('Pedidos')] class extends Component
                             @endforeach
                         </ul>
 
-                        <div class="flex items-center gap-2 border-t border-line px-3 py-3" @if ($loop->first) data-tour="pedido-acciones" @endif>
+                        <div class="flex flex-wrap items-center gap-2 border-t border-line px-3 py-3" @if ($loop->first) data-tour="pedido-acciones" @endif>
                             @if ($open)
                                 <div x-data="{ menu: false }" class="relative">
                                     <button type="button" x-ref="trigger" @click="menu = !menu" @click.outside="menu = false" @keydown.escape.window="menu = false" class="btn-icon" aria-label="Más opciones"><x-icon name="more" /></button>

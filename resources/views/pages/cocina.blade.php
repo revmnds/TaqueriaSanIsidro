@@ -193,8 +193,8 @@ new #[Layout('layouts::kitchen')] #[Title('Cocina')] class extends Component
                         $pickup = $order->pickup_at?->getTimestampMs();
                     @endphp
                     @php $changedRecently = $order->changed_at?->gt(now()->subMinutes($this::NOTICE_MINUTES)); @endphp
-                    {{-- Si el pedido cambia, su clave cambia: la tarjeta se vuelve a crear, suena y parpadea. --}}
-                    <article wire:key="k-{{ $order->id }}-{{ $order->changed_at?->timestamp }}" x-init="if (ready) { beep(); $el.classList.add('kitchen-new') }"
+                    {{-- Si el pedido cambia o el cliente avisa que llegó, su clave cambia: la tarjeta se vuelve a crear, suena y parpadea. --}}
+                    <article wire:key="k-{{ $order->id }}-{{ $order->changed_at?->timestamp }}-{{ $order->arrived_at?->timestamp }}" x-init="if (ready) { beep(); $el.classList.add('kitchen-new') }"
                              class="flex flex-col rounded-3xl bg-[#231c17] ring-1 ring-white/10" @if ($loop->first) data-tour="cocina-pedido" @endif>
                         <div class="flex items-start gap-3 p-4 pb-3">
                             <span class="num grid size-14 shrink-0 place-items-center rounded-2xl bg-[#ffc233] text-3xl font-bold text-[#33200f]">{{ $order->daily_number }}</span>
@@ -203,6 +203,9 @@ new #[Layout('layouts::kitchen')] #[Title('Cocina')] class extends Component
                                 <p class="mt-1 flex flex-wrap items-center gap-2 text-base">
                                     @if ($changedRecently)
                                         <span class="rounded-md bg-[#ffc233] px-2 py-0.5 font-bold text-[#33200f]">CAMBIÓ</span>
+                                    @endif
+                                    @if ($order->arrived_at)
+                                        <span class="rounded-md bg-[#e8392c] px-2 py-0.5 font-bold">YA LLEGÓ</span>
                                     @endif
                                     @if ($order->serviceLabel() && ($order->label || $order->isDelivery()))
                                         <span @class(['rounded-md px-2 py-0.5 font-semibold', 'bg-[#f08a3c] text-[#33200f]' => $order->isDelivery(), 'bg-white/12' => ! $order->isDelivery()])>{{ $order->serviceLabel() }}</span>

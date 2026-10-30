@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\OrderStatus;
+use App\Models\Ingredient;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Setting;
@@ -76,6 +77,107 @@ class OnlineOrderTest extends TestCase
         $this->assertSame('40.00', $order->total);
         $this->assertSame(1, $order->items->count());
         $this->assertSame(1, Order::requestedCount());
+    }
+
+    public function test_one_order_keeps_the_same_product_as_separate_lines_each_with_its_own_changes(): void
+    {
+        $onion = Ingredient::create(['name' => 'Cebolla', 'unit' => 'kg']);
+        $this->taco->ingredients()->attach($onion, ['quantity' => 0.01, 'removable' => true]);
+        $burger = Product::create(['name' => 'Hamburguesa', 'price' => 50]);
+
+        $order = $this->place(['lines' => [
+            ['product_id' => $this->taco->id, 'qty' => 5],
+            ['product_id' => $this->taco->id, 'qty' => 3, 'without' => [$onion->id]],
+            ['product_id' => $this->taco->id, 'qty' => 1, 'notes' => 'Bien dorado'],
+            ['product_id' => $burger->id, 'qty' => 2],
+        ]]);
+
+        $this->assertSame('280.00', $order->total);
+        $this->assertSame([5, 3, 1, 2], $order->items->pluck('quantity')->all());
+        $this->assertSame([], $order->items[0]->withoutNames());
+        $this->assertSame(['Cebolla'], $order->items[1]->withoutNames());
+        $this->assertSame('Bien dorado', $order->items[2]->notes);
+        $this->assertSame('Hamburguesa', $order->items[3]->product_name);
+    }
+
+    public function test_eating_here_is_accepted_and_has_no_packaging_fee(): void
+    {
+        Setting::put('packaging_fee', '3');
+
+        $here = $this->place(['service' => 'here']);
+        $togo = $this->place(['phone' => '8689999999']);
+
+        $this->assertSame('here', $here->service);
+        $this->assertSame('0.00', $here->packaging_fee);
+        $this->assertSame('40.00', $here->total);
+        $this->assertSame('43.00', $togo->total);
+    }
+
+    public function test_the_customer_can_ask_for_one_of_the_offered_hours_or_the_soonest_possible(): void
+    {
+        $asap = $this->place();
+        $later = $this->place(['pickup' => '21:15', 'phone' => '8689999999']);
+
+        $this->assertNull($asap->pickup_at);
+        $this->assertSame('2026-10-15 21:15', $later->pickup_at->format('Y-m-d H:i'));
+    }
+
+    public function test_an_hour_that_is_not_offered_is_rejected(): void
+    {
+        $this->assertRejected(['pickup' => '20:45'], 'pickup', 'Esa hora ya no está disponible');
+        $this->assertRejected(['pickup' => '23:59'], 'pickup');
+        $this->assertRejected(['pickup' => '00:00'], 'pickup');
+    }
+
+    public function test_an_order_with_an_hour_expires_ten_minutes_after_that_hour_even_before_the_waiting_limit(): void
+    {
+        $order = $this->place(['pickup' => '21:00']);
+
+        $this->travelTo(now()->setTime(21, 9));
+        $this->assertSame(0, OnlineOrder::expireStale());
+        $this->assertSame(OrderStatus::Requested, $order->fresh()->status);
+
+        $this->travelTo(now()->setTime(21, 11));
+        $this->assertSame(1, OnlineOrder::expireStale());
+        $this->assertSame(OrderStatus::Cancelled, $order->fresh()->status);
+        $this->assertSame('Nadie respondió a tiempo', $order->fresh()->cancel_reason);
+    }
+
+    public function test_an_order_whose_hour_has_passed_cannot_be_accepted(): void
+    {
+        $order = $this->place(['pickup' => '21:00']);
+
+        $this->travelTo(now()->setTime(21, 11));
+
+        $this->assertFalse(OnlineOrder::accept($order));
+        $this->assertSame(OrderStatus::Cancelled, $order->fresh()->status);
+    }
+
+    public function test_the_customer_can_tell_they_arrived_once_the_order_is_accepted(): void
+    {
+        $order = $this->place(['service' => 'here']);
+
+        $this->assertFalse(OnlineOrder::arrive($order), 'sin aceptar no hay a quién avisarle');
+
+        OnlineOrder::accept($order);
+
+        $this->assertTrue(OnlineOrder::arrive($order));
+        $this->assertNotNull($order->fresh()->arrived_at);
+        $this->assertFalse(OnlineOrder::arrive($order), 'solo cuenta una vez');
+    }
+
+    public function test_arriving_does_not_apply_to_deliveries_or_to_orders_already_delivered(): void
+    {
+        Setting::put('online_delivery', '1');
+        $delivery = $this->place(['service' => 'delivery', 'address' => 'Calle 1']);
+        OnlineOrder::accept($delivery);
+
+        $delivered = $this->place(['phone' => '8689999999']);
+        OnlineOrder::accept($delivered);
+        $delivered->update(['delivered_at' => now()]);
+
+        $this->assertFalse(OnlineOrder::arrive($delivery));
+        $this->assertFalse(OnlineOrder::arrive($delivered));
     }
 
     public function test_it_does_not_enter_the_kitchen_sales_or_the_pending_list_until_accepted(): void
@@ -169,7 +271,7 @@ class OnlineOrderTest extends TestCase
         $this->assertRejected(['phone' => ''], 'phone');
         $this->assertRejected(['phone' => '12345'], 'phone');
         $this->assertRejected(['phone' => '1234567890'], 'phone');
-        $this->assertRejected(['service' => 'here'], 'service');
+        $this->assertRejected(['service' => 'mesa'], 'service');
         $this->assertRejected(['name' => ['x'], 'phone' => ['x']], 'name');
     }
 

@@ -33,6 +33,7 @@ class TelegramCommandsTest extends TestCase
 
         TelegramCommandsBotFake::$updates = [];
         TelegramCommandsNotifierFake::$reminded = [];
+        TelegramCommandsNotifierFake::$scheduled = [];
         TelegramCommandsNotifierFake::$summaries = 0;
         TelegramCommandsNotifierFake::$fail = false;
         $this->app->instance(TelegramBot::class, new TelegramCommandsBotFake);
@@ -189,6 +190,21 @@ class TelegramCommandsTest extends TestCase
         $this->assertFalse(Cache::has('telegram:reminded:'.$waiting->id));
     }
 
+    public function test_alerts_remind_once_an_order_whose_hour_is_near_and_is_not_ready(): void
+    {
+        $this->enableBot();
+        $soon = $this->waitingOrder(0, ['status' => OrderStatus::Open, 'pickup_at' => now()->addMinutes(8)]);
+        $this->waitingOrder(0, ['status' => OrderStatus::Open, 'pickup_at' => now()->addMinutes(11)]);
+        $this->waitingOrder(0, ['status' => OrderStatus::Open, 'pickup_at' => now()->addMinutes(8), 'ready_at' => now()]);
+        $this->waitingOrder(0, ['status' => OrderStatus::Open, 'pickup_at' => now()->subMinute()]);
+        $this->waitingOrder(0, ['status' => OrderStatus::Open]);
+
+        $this->artisan('telegram:alerts')->assertSuccessful();
+        $this->artisan('telegram:alerts')->assertSuccessful();
+
+        $this->assertSame([$soon->id], TelegramCommandsNotifierFake::$scheduled);
+    }
+
     public function test_alerts_expire_stale_orders_even_with_the_bot_disabled(): void
     {
         $stale = $this->waitingOrder(91);
@@ -341,6 +357,8 @@ class TelegramCommandsNotifierFake extends TelegramNotifier
 {
     public static array $reminded = [];
 
+    public static array $scheduled = [];
+
     public static int $summaries = 0;
 
     public static bool $fail = false;
@@ -352,6 +370,11 @@ class TelegramCommandsNotifierFake extends TelegramNotifier
         if (self::$fail) {
             throw new RuntimeException('Error de prueba del notificador.');
         }
+    }
+
+    public static function remindSchedule(Order $order): void
+    {
+        self::$scheduled[] = $order->id;
     }
 
     public static function summary(): void

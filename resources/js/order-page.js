@@ -1,16 +1,18 @@
 /* Página pública para pedir: carrito, personalización de productos y envío del pedido (resources/views/pages/pedir.blade.php). */
 document.addEventListener('alpine:init', () => {
-    window.Alpine.data('orderPage', (catalog, store) => ({
+    window.Alpine.data('orderPage', (catalog, store, limits) => ({
         catalog,
         store,
         lines: [],
         editor: null,
-        editorError: '',
+        editingLine: null,
+        missingGroup: null,
         cart: false,
         sending: false,
         errors: {},
         telegramInit: '',
-        form: { token: '', name: '', phone: '', service: 'togo', address: '', references: '', notes: '', website: '' },
+        form: { token: '', name: '', phone: '', service: 'togo', when: 'asap', pickup: '', address: '', references: '', notes: '', website: '' },
+        slots: store.slots,
 
         init() {
             try {
@@ -28,6 +30,8 @@ document.addEventListener('alpine:init', () => {
             if (!this.form.token) this.form.token = crypto.randomUUID();
             this.startTelegram();
             if (!this.store.delivery && this.form.service === 'delivery') this.form.service = 'togo';
+            // Una hora guardada de otra visita puede ya no existir: se vuelve a "lo antes posible".
+            if (this.form.when === 'later' && !this.visibleSlots().some((s) => s.value === this.form.pickup)) this.form = { ...this.form, when: 'asap', pickup: '' };
             this.$watch('lines', () => this.save());
             this.$watch('form', () => this.save());
         },
@@ -84,47 +88,79 @@ document.addEventListener('alpine:init', () => {
         countOf(p) {
             return this.lines.filter((l) => l.product_id === p.id).reduce((t, l) => t + l.qty, 0);
         },
-        plainCount(p) {
-            return this.countOf(p);
+        /* La partida sin cambios de un producto: es la que mueven el + y el − del menú en lo que no se personaliza. */
+        plainIndex(p) {
+            return this.lines.findIndex((l) => l.product_id === p.id && !l.without.length && !l.extras.length && !Object.keys(l.choices).length && !l.notes);
+        },
+        plainQty(p) {
+            return this.lines[this.plainIndex(p)]?.qty ?? 0;
         },
         count() {
             return this.lines.reduce((t, l) => t + l.qty, 0);
+        },
+        atLimit() {
+            return this.lines.length >= limits.lines;
+        },
+        notifyFull() {
+            this.$dispatch('toast', { message: 'Tu pedido ya tiene ' + limits.lines + ' partidas. Junta o quita alguna.', type: 'error' });
+        },
+        clampQty(n) {
+            return Math.min(limits.quantity, Math.max(1, parseInt(n, 10) || 1));
         },
         toggle(list, id) {
             const i = list.indexOf(id);
             i === -1 ? list.push(id) : list.splice(i, 1);
         },
 
+        /* Lo que se puede personalizar abre el cuadro en cada toque (cada vez es una partida aparte); lo demás suma directo. */
         tap(p) {
             if (p.soldOut) return;
             if (this.customizable(p)) return this.openEditor(p);
-            this.changeQty(p, 1);
+            this.quickAdd(p, 1);
         },
-        changeQty(p, by) {
-            const i = this.lines.findIndex(
-                (l) => l.product_id === p.id && !l.without.length && !l.extras.length && !Object.keys(l.choices).length && !l.notes,
-            );
-            if (i === -1) {
-                if (by > 0) this.lines.push(this.newLine(p, 1, {}, [], [], ''));
-                return;
-            }
-            this.bump(i, by);
+        quickAdd(p, by) {
+            const i = this.plainIndex(p);
+            if (i !== -1) return this.bump(i, by);
+            if (by < 0 || p.soldOut) return;
+            if (this.atLimit()) return this.notifyFull();
+            this.lines.push(this.newLine(p, 1, {}, [], [], ''));
         },
         newLine(p, qty, choices, without, extras, notes) {
             return { key: crypto.randomUUID(), product_id: p.id, product: p, qty, choices, without, extras, notes };
         },
         bump(i, by) {
             const l = this.lines[i];
-            l.qty = Math.min(20, l.qty + by);
+            l.qty = Math.min(limits.quantity, l.qty + by);
             if (l.qty <= 0) this.lines.splice(i, 1);
             if (!this.lines.length) this.cart = false;
         },
+        setQty(i, value) {
+            this.lines[i].qty = this.clampQty(value);
+        },
 
-        openEditor(p) {
+        openEditor(p, index = null) {
+            if (index === null && this.atLimit()) return this.notifyFull();
+            const line = index === null ? null : this.lines[index];
             const choices = {};
-            p.options.forEach((g) => (choices[g.id] = g.required && g.choices.length === 1 ? g.choices[0].id : null));
-            this.editorError = '';
-            this.editor = { product: p, qty: 1, choices, without: [], extras: [], notes: '' };
+            p.options.forEach((g) => (choices[g.id] = line?.choices[g.id] ?? (g.required && g.choices.length === 1 ? g.choices[0].id : null)));
+            this.missingGroup = null;
+            this.editingLine = index;
+            this.editor = { product: p, qty: line?.qty ?? 1, choices, without: [...(line?.without ?? [])], extras: [...(line?.extras ?? [])], notes: line?.notes ?? '' };
+        },
+        closeEditor() {
+            this.editor = null;
+            this.editingLine = null;
+        },
+        editorQty() {
+            return this.editor?.qty ?? 1;
+        },
+        stepEditor(by) {
+            this.editor.qty = this.clampQty(this.editor.qty + by);
+        },
+        pick(g, c) {
+            const e = this.editor;
+            e.choices[g.id] = e.choices[g.id] === c.id && !g.required ? null : c.id;
+            if (this.missingGroup === g.id) this.missingGroup = null;
         },
         editorUnit() {
             const e = this.editor;
@@ -134,27 +170,36 @@ document.addEventListener('alpine:init', () => {
             return e.product.price + extras + chosen;
         },
         editorTotal() {
-            return this.editorUnit() * (this.editor?.qty || 1);
+            return this.editorUnit() * this.editorQty();
         },
         saveEditor() {
             const e = this.editor;
             const missing = e.product.options.find((g) => g.required && !e.choices[g.id]);
-            if (missing) return (this.editorError = 'Elige ' + missing.name.toLowerCase() + '.');
+            if (missing) {
+                this.missingGroup = missing.id;
+                return this.$nextTick(() => document.getElementById('group-' + missing.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+            }
             const choices = {};
             Object.entries(e.choices).forEach(([g, c]) => c && (choices[g] = c));
-            this.lines.push(this.newLine(e.product, e.qty, choices, [...e.without], [...e.extras], e.notes.trim()));
-            this.editor = null;
+            const fields = { qty: e.qty, choices, without: [...e.without], extras: [...e.extras], notes: e.notes.trim() };
+            if (this.editingLine === null) this.lines.push({ ...this.newLine(e.product, 1, {}, [], [], ''), ...fields });
+            else Object.assign(this.lines[this.editingLine], fields);
+            this.closeEditor();
+        },
+        removeEditing() {
+            this.lines.splice(this.editingLine, 1);
+            this.closeEditor();
+            if (!this.lines.length) this.cart = false;
         },
 
-        describe(l) {
+        /* Lo que cambia cada partida, en etiquetas: es lo que distingue una de otra. */
+        tags(l) {
             const p = l.product;
-            const parts = [
-                ...p.options.flatMap((g) => g.choices.filter((c) => l.choices[g.id] === c.id).map((c) => c.name)),
-                ...p.without.filter((w) => l.without.includes(w.id)).map((w) => 'sin ' + w.name.toLowerCase()),
-                ...p.extras.filter((x) => l.extras.includes(x.id)).map((x) => x.name),
+            return [
+                ...p.options.flatMap((g) => g.choices.filter((c) => l.choices[g.id] === c.id).map((c) => ({ text: c.name, tone: 'choice' }))),
+                ...p.without.filter((w) => l.without.includes(w.id)).map((w) => ({ text: 'Sin ' + w.name.toLowerCase(), tone: 'without' })),
+                ...p.extras.filter((x) => l.extras.includes(x.id)).map((x) => ({ text: '+ ' + x.name, tone: 'extra' })),
             ];
-            if (l.notes) parts.push('“' + l.notes + '”');
-            return parts.join(', ');
         },
         lineUnit(l) {
             const p = l.product;
@@ -169,7 +214,24 @@ document.addEventListener('alpine:init', () => {
             return this.lines.reduce((t, l) => t + this.lineTotal(l), 0);
         },
         fees() {
-            return { packaging: this.store.packagingFee, delivery: this.form.service === 'delivery' ? this.store.deliveryFee : 0 };
+            // Comer aquí no lleva empaque, igual que en el mostrador.
+            return { packaging: this.form.service === 'here' ? 0 : this.store.packagingFee, delivery: this.form.service === 'delivery' ? this.store.deliveryFee : 0 };
+        },
+
+        serviceOptions() {
+            const fee = this.store.packagingFee;
+            return [
+                { key: 'togo', title: 'Paso a recoger', text: 'Te lo empacamos' + (fee > 0 ? ' (+' + this.money(fee) + ' de empaque)' : ''), enabled: true },
+                { key: 'here', title: 'Comer aquí', text: 'Lo comes en el puesto, sin empaque', enabled: true },
+                { key: 'delivery', title: 'A domicilio', text: this.store.delivery ? 'Te lo llevamos' + (this.store.deliveryFee > 0 ? ' (+' + this.money(this.store.deliveryFee) + ')' : '') : 'Por ahora no disponible', enabled: this.store.delivery },
+            ];
+        },
+        whenLabel() {
+            return { here: '¿A qué hora llegas?', delivery: '¿A qué hora lo quieres?' }[this.form.service] ?? '¿A qué hora pasas?';
+        },
+        /* Las horas que el servidor dio al abrir la página, sin las que ya no alcanzan a prepararse (el servidor vuelve a revisar al enviar). */
+        visibleSlots() {
+            return this.slots.filter((s) => s.at > Date.now() + limits.leadMinutes * 60000);
         },
         total() {
             const f = this.fees();
@@ -183,7 +245,11 @@ document.addEventListener('alpine:init', () => {
         async submit() {
             if (this.sending) return;
             this.errors = {};
-                        this.sending = true;
+            if (this.form.when === 'later' && !this.form.pickup) {
+                this.errors = { pickup: this.visibleSlots().length ? 'Elige la hora.' : 'Ya no hay horas para elegir hoy. Usa "Lo antes posible".' };
+                return document.getElementById('c-when')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+            }
+            this.sending = true;
             const lines = this.lines.map((l) => ({
                 product_id: l.product_id,
                 qty: l.qty,
@@ -193,9 +259,14 @@ document.addEventListener('alpine:init', () => {
                 choices: Object.values(l.choices),
             }));
             try {
-                const result = await this.$wire.place(lines, { ...this.form, expected_total: this.total(), telegram_init: this.telegramInit });
+                const result = await this.$wire.place(lines, { ...this.form, pickup: this.form.when === 'later' ? this.form.pickup : '', expected_total: this.total(), telegram_init: this.telegramInit });
                 if (result && !result.ok) {
                     this.errors = result.errors || {};
+                    if (result.slots) {
+                        this.slots = result.slots;
+                        if (!this.visibleSlots().some((s) => s.value === this.form.pickup)) this.form.pickup = '';
+                        this.$nextTick(() => document.getElementById('c-when')?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+                    }
                     if (!Object.keys(this.errors).length) this.errors = { store: 'No pudimos mandar tu pedido. Inténtalo otra vez.' };
                     return;
                 }

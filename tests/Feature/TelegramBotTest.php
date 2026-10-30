@@ -237,6 +237,43 @@ class TelegramBotTest extends TestCase
         $this->assertStringContainsString(route('pedido', $order->public_token), $this->texts());
     }
 
+    public function test_the_customer_is_told_once_per_change_when_the_taquero_edits_their_order(): void
+    {
+        $order = $this->placeOrder(chat: self::CLIENT);
+        OnlineOrder::accept($order);
+        $this->fakeTelegram();
+
+        $order->update(['service' => 'here', 'pickup_at' => now()->setTime(21, 15), 'changed_at' => now()]);
+        TelegramNotifier::updated($order->fresh());
+
+        $edits = collect($this->sent('sendMessage'))->pluck('text')->filter(fn ($text) => str_contains($text, 'Actualizamos tu pedido'));
+        $this->assertCount(1, $edits);
+        $this->assertStringContainsString('Para comer aquí, a las 9:15 pm', $edits->first());
+    }
+
+    public function test_the_staff_notice_says_the_service_and_the_hour_the_customer_chose(): void
+    {
+        $this->makeStaff();
+        $this->fakeTelegram();
+
+        $this->placeOrder(['service' => 'here', 'pickup' => '21:15']);
+
+        $this->assertStringContainsString('Comer aquí', $this->texts());
+        $this->assertStringContainsString('Llegan a las 9:15 pm', $this->texts());
+    }
+
+    public function test_the_staff_gets_a_new_message_when_the_customer_arrives(): void
+    {
+        $this->makeStaff();
+        $order = $this->placeOrder();
+        OnlineOrder::accept($order);
+        $this->fakeTelegram();
+
+        OnlineOrder::arrive($order);
+
+        $this->assertStringContainsString('Ya llegó Juan', $this->texts());
+    }
+
     public function test_plain_text_gets_help_in_private_and_is_ignored_in_groups(): void
     {
         $this->bot($this->message('hola, quiero tacos'));

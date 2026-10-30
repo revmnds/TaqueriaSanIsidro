@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Enums\OrderStatus;
 use App\Events\OnlineOrderUpdated;
+use App\Models\Ingredient;
 use App\Models\Order;
 use App\Models\Product;
 use App\Models\Setting;
@@ -52,6 +53,14 @@ class OnlineStoreTest extends TestCase
         Product::create(['name' => 'Torta oculta', 'price' => 39, 'active' => false]);
 
         $this->get('/')->assertOk()->assertSee('Taco de bistec')->assertSee('Tacos')->assertDontSee('Torta oculta')->assertSee('Jueves a domingo, de 8:00 pm a 12:00 am');
+    }
+
+    public function test_the_menu_offers_to_leave_out_only_the_ingredients_marked_as_removable(): void
+    {
+        $this->taco->ingredients()->attach(Ingredient::create(['name' => 'Cilantro', 'unit' => 'kg']), ['quantity' => 0.01, 'removable' => true]);
+        $this->taco->ingredients()->attach(Ingredient::create(['name' => 'Carne de res', 'unit' => 'kg']), ['quantity' => 0.05, 'removable' => false]);
+
+        $this->get('/')->assertSee('Cilantro')->assertDontSee('Carne de res');
     }
 
     public function test_the_menu_says_when_ordering_is_off_and_hides_the_order_button(): void
@@ -166,6 +175,104 @@ class OnlineStoreTest extends TestCase
         OnlineOrder::accept($accepted);
         Livewire::test('pages::pedido', ['token' => $accepted->public_token])->call('cancel');
         $this->assertSame(OrderStatus::Open, $accepted->fresh()->status);
+    }
+
+    public function test_the_tracking_page_says_how_and_when_the_order_will_be_picked_up(): void
+    {
+        $later = $this->order(['service' => 'here', 'pickup' => '21:15']);
+        $soon = $this->order(['phone' => '8689999999']);
+
+        $this->get(route('pedido', $later->public_token))->assertSee('Comer aquí')->assertSee('Llegas a las 9:15 pm')->assertSee('Pagas en el puesto cuando llegues');
+        $this->get(route('pedido', $soon->public_token))->assertSee('Paso a recoger')->assertSee('Lo antes posible');
+    }
+
+    public function test_the_arrived_button_appears_once_accepted_and_the_page_confirms_it(): void
+    {
+        $order = $this->order(['service' => 'here']);
+
+        Livewire::test('pages::pedido', ['token' => $order->public_token])->assertDontSee('Ya llegué');
+
+        OnlineOrder::accept($order);
+
+        Livewire::test('pages::pedido', ['token' => $order->public_token])
+            ->assertSee('Ya llegué')
+            ->call('arrive')
+            ->assertSee('Avisamos que ya llegaste')
+            ->assertDontSee('Ya llegué');
+        $this->assertNotNull($order->fresh()->arrived_at);
+    }
+
+    public function test_pedidos_and_the_kitchen_show_that_the_customer_arrived(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $order = $this->order();
+        OnlineOrder::accept($order);
+        OnlineOrder::arrive($order);
+
+        Livewire::test('pages::pedidos')->assertSee('Ya llegó');
+        Livewire::test('pages::cocina')->assertSee('YA LLEGÓ');
+    }
+
+    public function test_the_customer_is_told_on_their_page_for_an_hour_when_the_taquero_changes_the_order(): void
+    {
+        $order = $this->order();
+        OnlineOrder::accept($order);
+
+        $this->get(route('pedido', $order->public_token))->assertDontSee('La taquería cambió tu pedido');
+
+        $order->update(['changed_at' => now()]);
+        $this->get(route('pedido', $order->public_token))->assertSee('La taquería cambió tu pedido');
+
+        $this->travel(61)->minutes();
+        $this->get(route('pedido', $order->public_token))->assertDontSee('La taquería cambió tu pedido');
+    }
+
+    public function test_the_menu_offers_hours_to_choose_while_orders_are_open(): void
+    {
+        Setting::put('online_enabled', '1');
+
+        $this->get('/')->assertSee('21:00')->assertSee('9:00 pm')->assertSee('23:45');
+    }
+
+    public function test_placing_an_order_with_an_hour_that_is_no_longer_offered_returns_the_current_hours(): void
+    {
+        Setting::put('online_enabled', '1');
+
+        $result = Livewire::test('pages::pedir')->call('place', $this->lines(), $this->form(['pickup' => '20:45']))->effects['returns'][0];
+
+        $this->assertFalse($result['ok']);
+        $this->assertArrayHasKey('pickup', $result['errors']);
+        $this->assertSame('21:00', $result['slots'][0]['value']);
+    }
+
+    public function test_a_waiting_order_shows_the_service_and_the_hour_the_customer_chose(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $this->order(['service' => 'here', 'pickup' => '21:15']);
+
+        Livewire::test('pages::pedidos')->assertSee('Comer aquí')->assertSee('Llegan 9:15 pm');
+    }
+
+    public function test_accept_and_edit_accepts_the_order_and_opens_it_in_vender(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $order = $this->order();
+
+        Livewire::test('pages::pedidos')->call('acceptAndEdit', $order->id)->assertRedirect(route('vender', ['orden' => $order->id]));
+
+        $this->assertSame(OrderStatus::Open, $order->fresh()->status);
+        $this->assertNotNull($order->fresh()->daily_number);
+    }
+
+    public function test_accept_and_edit_does_nothing_when_the_order_is_no_longer_waiting(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $order = $this->order();
+        OnlineOrder::reject($order, 'Se acabó algún producto');
+
+        Livewire::test('pages::pedidos')->call('acceptAndEdit', $order->id)->assertNoRedirect();
+
+        $this->assertSame(OrderStatus::Cancelled, $order->fresh()->status);
     }
 
     public function test_the_tracking_token_cannot_be_changed_from_the_browser(): void
