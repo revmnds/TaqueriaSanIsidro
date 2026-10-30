@@ -361,7 +361,7 @@ new #[Title('Corte de caja')] class extends Component
 
         {{-- Movimientos de caja --}}
         <section class="space-y-2" data-tour="corte-movimientos">
-            <div class="flex items-center justify-between px-1">
+            <div class="flex flex-wrap items-center justify-between gap-2 px-1">
                 <h2 class="section-title">Movimientos de caja</h2>
                 <div class="flex gap-2">
                     <button type="button" class="btn !min-h-9 !px-3" @click="$wire.moveType = 'out'; moveError = ''; moveOpen = true">Sacar</button>

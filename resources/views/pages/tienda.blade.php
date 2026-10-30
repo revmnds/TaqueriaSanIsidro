@@ -413,10 +413,10 @@ new #[Title('Tienda en línea')] class extends Component
                             {{ $label }}
                         </label>
                         @if ($schedule[$day]['open'] ?? false)
-                            <div class="flex items-center gap-2">
-                                <input type="time" wire:model="schedule.{{ $day }}.from" class="input !min-h-11 w-36" aria-label="Abre el {{ mb_strtolower($label) }} a las">
+                            <div class="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+                                <input type="time" wire:model="schedule.{{ $day }}.from" class="input !min-h-11 min-w-0 flex-1 sm:w-36 sm:flex-none" aria-label="Abre el {{ mb_strtolower($label) }} a las">
                                 <span class="text-muted">a</span>
-                                <input type="time" wire:model="schedule.{{ $day }}.to" class="input !min-h-11 w-36" aria-label="Cierra el {{ mb_strtolower($label) }} a las">
+                                <input type="time" wire:model="schedule.{{ $day }}.to" class="input !min-h-11 min-w-0 flex-1 sm:w-36 sm:flex-none" aria-label="Cierra el {{ mb_strtolower($label) }} a las">
                             </div>
                         @else
                             <span class="text-sm text-muted">Cerrado</span>

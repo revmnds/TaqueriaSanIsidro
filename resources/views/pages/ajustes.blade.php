@@ -152,7 +152,7 @@ new #[Title('Ajustes')] class extends Component
             <p class="text-sm text-muted">Aparece en el login, el menú y el ícono de la app en el celular.</p>
         </div>
 
-        <div class="flex items-center gap-4">
+        <div class="flex flex-wrap items-center gap-4">
             <div class="relative">
                 @if ($logo && ! $errors->has('logo'))
                     <img src="{{ $logo->temporaryUrl() }}" alt="Vista previa del logo nuevo" class="size-28 rounded-full object-cover ring-2 ring-chile">
@@ -160,7 +160,7 @@ new #[Title('Ajustes')] class extends Component
                     <x-logo class="size-28" :res="192" />
                 @endif
             </div>
-            <div class="min-w-0 flex-1 space-y-2">
+            <div class="min-w-0 flex-1 basis-40 space-y-2">
                 @if ($logo && ! $errors->has('logo'))
                     <p class="text-sm font-semibold">Vista previa</p>
                     <p class="text-sm text-muted">La imagen se recorta a un cuadrado centrado.</p>
