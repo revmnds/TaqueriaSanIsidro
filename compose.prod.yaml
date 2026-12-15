@@ -119,7 +119,7 @@ services:
   # Sin puertos publicados: solo la app llega a la base.
   db:
     container_name: taqueria-db
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine3.24
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${DB_DATABASE:-taqueria}
@@ -139,7 +139,7 @@ services:
   # Protege contra errores y borrados, no contra perder el servidor: copia de vez en cuando un respaldo a otro lado.
   backup:
     container_name: taqueria-backup
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine3.24
     restart: unless-stopped
     environment:
       PGHOST: db
