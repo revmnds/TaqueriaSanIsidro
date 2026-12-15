@@ -45,6 +45,6 @@ RUN php artisan package:discover --ansi
 ENTRYPOINT ["entrypoint.sh"]
 CMD ["php-fpm"]
 
-FROM nginx:1.27-alpine AS web
+FROM nginx:1.30.9-alpine AS web
 COPY docker/prod/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=app /var/www/html/public /var/www/html/public
