@@ -21,7 +21,7 @@ COPY public ./public
 RUN npm run build
 
 # 8.4.27 corrige PHP2Shell (CVE-2026-109618 y CVE-2026-109619). No bajar de esta versión.
-FROM php:8.4.27-fpm AS app
+FROM php:8.4.28-fpm AS app
 COPY --from=ghcr.io/mlocati/php-extension-installer:latest /usr/bin/install-php-extensions /usr/local/bin/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends postgresql-client \
